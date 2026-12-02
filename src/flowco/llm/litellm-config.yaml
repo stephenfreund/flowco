@@ -1,23 +1,17 @@
 model_list:
-  - model_name: claude-opus-4
+  # model_name must match the keys in models.py (and litellm's model_cost table,
+  # which trim.py uses to look up context-window sizes).
+  - model_name: claude-opus-5-5
     litellm_params:
-      model: claude-opus-4-20250514
+      model: anthropic/claude-opus-5-5
       api_key: "os.environ/ANTHROPIC_API_KEY"
-  - model_name: claude-sonnet-4
+  - model_name: claude-sonnet-5-5
     litellm_params:
-      model: claude-sonnet-4-20250514
+      model: anthropic/claude-sonnet-5-5
       api_key: "os.environ/ANTHROPIC_API_KEY"
-  - model_name: claude-3-7-sonnet
+  - model_name: claude-haiku-5-5
     litellm_params:
-      model: claude-3-7-sonnet-20250219
-      api_key: "os.environ/ANTHROPIC_API_KEY"
-  - model_name: claude-3-sonnet
-    litellm_params: 
-      model: claude-3-5-sonnet-20241022
-      api_key: "os.environ/ANTHROPIC_API_KEY" 
-  - model_name: claude-3-haiku
-    litellm_params:
-      model: claude-3-5-haiku-20241022
+      model: anthropic/claude-haiku-5-5
       api_key: "os.environ/ANTHROPIC_API_KEY"
 
 litellm_settings: # module level litellm settings - https://github.com/BerriAI/litellm/blob/main/litellm/__init__.py
@@ -25,5 +19,5 @@ litellm_settings: # module level litellm settings - https://github.com/BerriAI/l
   enable_json_schema_validation: True
 
 general_settings:
-  max_parallel_requests: 20  # the max parallel requests allowed per deployment 
-  global_max_parallel_requests: 20  # the max parallel requests allowed on the proxy all up 
+  max_parallel_requests: 20  # the max parallel requests allowed per deployment
+  global_max_parallel_requests: 20  # the max parallel requests allowed on the proxy all up

@@ -211,11 +211,12 @@ def test_stream_error_becomes_assistant_error(fake_openai, rec_logger):
 # ---- images ----
 
 
-def test_images_dropped_for_models_without_vision(fake_openai, rec_logger):
-    no_vision = [n for n, m in models._models.items() if not m.supports_vision]
-    if not no_vision:
-        pytest.skip("every model supports vision")
-    a = Assistant(no_vision[0], api_key="k", logger=rec_logger)
+def test_images_dropped_for_models_without_vision(fake_openai, rec_logger, monkeypatch):
+    import dataclasses
+
+    blind = dataclasses.replace(models.get_model(default_model()), name="blind", supports_vision=False)
+    monkeypatch.setitem(models._models, "blind", blind)
+    a = Assistant("blind", api_key="k", logger=rec_logger)
     a.add_image("user", "data:image/png;base64,AAAA")
     a.add_text("user", "describe")
     contents = [part for m in a.messages for part in m["content"]]

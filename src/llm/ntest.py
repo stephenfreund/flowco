@@ -13,7 +13,7 @@ class MyModel(BaseModel):
     country: str
 
 
-assistant = Assistant(model="gpt-4o", temperature=1)
+assistant = Assistant(model="gpt-6.2-sol", temperature=1)
 assistant.add_text("user", "Give me a city in Europe.")
 response = assistant.model_n_completions(MyModel, n=5)
 print(response)

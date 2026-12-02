@@ -13,7 +13,7 @@ from openai.types.chat.chat_completion_content_part_image_param import (
 
 print("======")
 
-assistant = Assistant(model="gpt-4o")
+assistant = Assistant(model="gpt-6.2-sol")
 assistant.add_text("user", "What is the capital of France?")
 response = assistant.completion()
 print(response)
@@ -33,7 +33,7 @@ class MyModel(BaseModel):
     country: str
 
 
-assistant = Assistant(model="gpt-4o")
+assistant = Assistant(model="gpt-6.2-sol")
 assistant.add_text("user", "Windy city in the US of A.")
 response = assistant.model_completion(MyModel)
 print(response)
@@ -56,7 +56,7 @@ def random_number(x: int) -> ToolCallResult:
     )
 
 
-assistant = Assistant(model="gpt-4o", functions=[random_number])
+assistant = Assistant(model="gpt-6.2-sol", functions=[random_number])
 assistant.add_text("user", "Give me three random numbers between 0 and 10.")
 text = assistant.completion()
 print(text)
@@ -99,7 +99,7 @@ def get_weather(x: Annotated[City, "The city/country you want"]) -> ToolCallResu
     )
 
 
-assistant = Assistant(model="gpt-4o", functions=[get_temperature, get_weather])
+assistant = Assistant(model="gpt-6.2-sol", functions=[get_temperature, get_weather])
 assistant.add_text("user", "What is the temperature in Paris, France?")
 text = assistant.completion()
 print(text)

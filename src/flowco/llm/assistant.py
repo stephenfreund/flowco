@@ -207,6 +207,7 @@ class Assistant:
         logger: AssistantLogger = AssistantLogger(),
         temperature: float | None = None,
         max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.model = get_model(model)
         self.api_key = api_key
@@ -216,6 +217,13 @@ class Assistant:
         self.logger = logger
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.reasoning_effort = reasoning_effort
+
+        if temperature is not None and not self.model.supports_temperature:
+            Assistant._warn_once(
+                self.logger,
+                f"Model {self.model.name} does not support temperature; ignoring temperature={temperature}.",
+            )
 
         if self.model.use_proxy:
             self.logger.warn(
@@ -228,6 +236,14 @@ class Assistant:
             )
         else:
             self.client = openai.Client(api_key=api_key)
+
+    _warned: set = set()
+
+    @staticmethod
+    def _warn_once(logger: "AssistantLogger", message: str) -> None:
+        if message not in Assistant._warned:
+            Assistant._warned.add(message)
+            logger.warn(message)
 
     proxy_lock = threading.Lock()
     proxy_process: subprocess.Popen | None = None
@@ -453,17 +469,33 @@ class Assistant:
         cost = self.model.cost(usage)
         self.logger.charge_cost(cost)
 
+    def _check_finish_reason(self, finish_reason: str | None, allowed: List[str]) -> None:
+        if finish_reason in allowed:
+            return
+        if finish_reason == "length":
+            raise AssistantError(
+                "The LLM response was cut off because it reached the output token limit.  Try again."
+            )
+        if finish_reason == "content_filter":
+            raise AssistantError("The LLM declined to answer this request.")
+        raise AssistantError(f"Unexpected LLM finish reason: {finish_reason}")
+
     def _args(self, prediction: str | None = None) -> Dict[str, Any]:
         args = {}
-        if self.model.supports_temperature:
+        if self.model.supports_temperature and self.temperature is not None:
             args["temperature"] = self.temperature
+
+        effort = self.model.effort_for(self.reasoning_effort)
+        if effort is not None:
+            args["reasoning_effort"] = effort
 
         if self.model.supports_prediction and prediction is not None:
             args["prediction"] = ChatCompletionPredictionContentParam(
                 type="content", content=prediction
             )
         if self.max_tokens is not None:
-            args["max_tokens"] = self.max_tokens
+            # Reasoning models reject `max_tokens`; this limit includes reasoning tokens.
+            args["max_completion_tokens"] = self.max_tokens
 
         if len(self.functions) > 0:
             args["tools"] = [tool.function_schema for tool in self.functions.values()]
@@ -495,10 +527,7 @@ class Assistant:
                         full_completion_text += content
 
                     # stop or do tool calls
-                    assert choice.finish_reason in [
-                        "stop",
-                        "tool_calls", 
-                    ], f"Unexpected finish reason: {choice.finish_reason}"
+                    self._check_finish_reason(choice.finish_reason, ["stop", "tool_calls"])
                     if choice.finish_reason == "stop":
                         break
                     assert choice.message.tool_calls, "No tool calls"
@@ -609,10 +638,7 @@ class Assistant:
                     self._add_completion(message)
 
                     # stop or do tool calls
-                    assert choice.finish_reason in [
-                        "stop",
-                        "tool_calls",
-                    ], f"Unexpected finish reason: {choice.finish_reason}"
+                    self._check_finish_reason(choice.finish_reason, ["stop", "tool_calls"])
                     if choice.finish_reason == "stop":
                         parsed = completion.choices[0].message.parsed
                         assert parsed is not None, "parsed is None"
@@ -653,10 +679,7 @@ class Assistant:
                     self._add_completion(message)
 
                     # stop or do tool calls
-                    assert choice.finish_reason in [
-                        "stop",
-                        "tool_calls",
-                    ], f"Unexpected finish reason: {choice.finish_reason}"
+                    self._check_finish_reason(choice.finish_reason, ["stop", "tool_calls"])
                     if choice.finish_reason == "stop":
                         parsed = completion.choices[0].message.parsed
                         assert parsed is not None, "parsed is None"
@@ -713,14 +736,13 @@ class Assistant:
                             logger=self.logger,
                             temperature=self.temperature,
                             max_tokens=self.max_tokens,
+                            reasoning_effort=self.reasoning_effort,
                         )
                         assistant.messages = deepcopy(self.messages)
                         assistant._add_completion(message)
 
                         # stop or do tool calls
-                        assert choice.finish_reason in [
-                            "stop",
-                        ], f"Unexpected finish reason: {choice.finish_reason}"
+                        self._check_finish_reason(choice.finish_reason, ["stop"])
 
                         parsed = parsed_choice.message.parsed
                         assert parsed is not None, "parsed is None"

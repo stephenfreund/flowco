@@ -122,7 +122,7 @@ def main():
         description="Convert a notebook into a Flowthon program."
     )
     parser.add_argument(
-        "--model", type=str, help="The model to use for conversion", default="o1-mini"
+        "--model", type=str, help="The model to use for conversion", default="gpt-6.2-sol"
     )
     parser.add_argument("--verbose", help="Print the completion", action="store_true")
     parser.add_argument("notebook", type=str, help="Path to the Jupyter Notebook file")

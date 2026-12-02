@@ -8,6 +8,7 @@ import yaml
 from typing import TypeVar
 from pydantic import BaseModel
 
+from flowco.llm.models import REASONING_EFFORTS
 from flowco.session.session import session
 
 
@@ -57,7 +58,16 @@ class Config:
         """
         Initialize the configuration class with default values.
         """
-        self.model = _flowco_get_env("model", "gpt-4o")
+        from flowco.llm.models import (
+            DEFAULT_MODEL,
+            DEFAULT_REASONING_EFFORT,
+            canonical_model_name,
+        )
+
+        self.model = canonical_model_name(_flowco_get_env("model", DEFAULT_MODEL))
+        self.reasoning_effort = _flowco_get_env(
+            "reasoning_effort", DEFAULT_REASONING_EFFORT
+        )
         self.stream = bool(int(_flowco_get_env("stream", "0")))
         self.debug = bool(int(_flowco_get_env("debug", "0")))
         self.quiet = int(_flowco_get_env("quiet", "0"))
@@ -101,6 +111,15 @@ class Config:
             default=self.model,
             type=str,
             help="The LLM model",
+            action=UpdateConfigAction,
+            config=self,
+        )
+        parser.add_argument(
+            "--reasoning-effort",
+            dest="reasoning_effort",
+            default=self.reasoning_effort,
+            choices=REASONING_EFFORTS,
+            help="How much the LLM reasons before answering (default: %(default)s)",
             action=UpdateConfigAction,
             config=self,
         )
@@ -317,6 +336,10 @@ class UpdateConfigAction(argparse.Action):
             values is None and self.default is True
         ):  # Handle store_true case for boolean fields
             values = True
+        if self.dest == "model":
+            from flowco.llm.models import canonical_model_name
+
+            values = canonical_model_name(values)
         setattr(self.config, self.dest, values)
         setattr(namespace, self.dest, values)
 
