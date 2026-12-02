@@ -474,7 +474,7 @@ compile-for-plot: |
     You may only import matplotlib, seaborn, numpy, sklearn, statsmodels, scipy, and pandas.  
 
     Uses seaborn for all plots, with
-    no changes to the base style.  Do not call `plt.close()`.  Do not call `plt.show()`.  Do not save plots to disk.
+    no changes to the base style.  Create figures with `plt.subplots()` or `plt.figure()`, not `plt.Figure()`.  Do not call `plt.close()`.  Do not call `plt.show()`.  Do not save plots to disk.
 
     Do not include other functions.
 
@@ -542,7 +542,7 @@ compile-pydoc-for-plot: |
     You may only import matplotlib, seaborn, numpy, sklearn, statsmodels, scipy, and pandas.  
 
     Uses seaborn for all plots, with
-    no changes to the base style.  Do not call `plt.close()`.  Do not call `plt.show()`.  Do not save plots to disk.
+    no changes to the base style.  Create figures with `plt.subplots()` or `plt.figure()`, not `plt.Figure()`.  Do not call `plt.close()`.  Do not call `plt.show()`.  Do not save plots to disk.
 
     Do not include other functions.
 
@@ -1014,7 +1014,7 @@ ama_node_editor-for-plot: |
     You may only import matplotlib, seaborn, numpy, sklearn, statsmodels, scipy, and pandas.  
 
     Use seaborn for all plots, with
-    no changes to the base style.  Do not call `plt.close()` and *do not* save them to disk.
+    no changes to the base style.  Create figures with `plt.subplots()` or `plt.figure()`, not `plt.Figure()`.  Do not call `plt.close()` and *do not* save them to disk.
 
     Do not include other functions.
 
@@ -1156,7 +1156,7 @@ repair-syntax: |
     Import any classes referenced in the return type.
     
     Uses seaborn for all plots, with
-    no changes to the base style.  Do not call `plt.close()`.  Do not call `plt.show()`.  Do not save plots to disk.
+    no changes to the base style.  Create figures with `plt.subplots()` or `plt.figure()`, not `plt.Figure()`.  Do not call `plt.close()`.  Do not call `plt.show()`.  Do not save plots to disk.
 
     Do not define additional functions.  All TypedDict definitions should be inlined in the signature.
 
@@ -1228,7 +1228,7 @@ repair-node-run: |
     Import any classes referenced in the return type.
     
     Uses seaborn for all plots, with
-    no changes to the base style.  Do not call `plt.close()`.  Do not call `plt.show()`.  Do not save plots to disk.
+    no changes to the base style.  Create figures with `plt.subplots()` or `plt.figure()`, not `plt.Figure()`.  Do not call `plt.close()`.  Do not call `plt.show()`.  Do not save plots to disk.
 
     Do not define additional functions.  All TypedDict definitions should be inlined in the signature.
 
@@ -1634,7 +1634,7 @@ full-compile-code: |
     
     You may only import matplotlib, seaborn, numpy, sklearn, statsmodels, scipy, and pandas.  
     Use seaborn for all plots, with
-    no changes to the base style.  Do not call `plt.close()` and *do not* save them to disk.
+    no changes to the base style.  Create figures with `plt.subplots()` or `plt.figure()`, not `plt.Figure()`.  Do not call `plt.close()` and *do not* save them to disk.
 
     Do not include other functions.
 
