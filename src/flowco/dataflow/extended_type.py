@@ -1275,7 +1275,7 @@ if __name__ == "__main__":
     ]
 
     for p in prompts:
-        completion = client.beta.chat.completions.parse(
+        completion = client.chat.completions.parse(
             model="gpt-4o-2024-11-20",
             response_format=ExtendedType,
             messages=[{"role": "system", "content": p}],

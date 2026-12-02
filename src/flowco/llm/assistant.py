@@ -591,7 +591,7 @@ class Assistant:
             try:
                 while True:
                     client = self.client
-                    completion = client.beta.chat.completions.parse(
+                    completion = client.chat.completions.parse(
                         model=self.model.name,
                         messages=self.messages,
                         response_format=response_model,  # type: ignore
@@ -634,7 +634,7 @@ class Assistant:
             try:
                 while True:
                     client = self.client
-                    completion = client.beta.chat.completions.parse(
+                    completion = client.chat.completions.parse(
                         model=self.model.name,
                         messages=self.messages,
                         response_format=response_model,  # type: ignore
@@ -687,7 +687,7 @@ class Assistant:
             try:
                 while True:
                     client = self.client
-                    completion = client.beta.chat.completions.parse(
+                    completion = client.chat.completions.parse(
                         model=self.model.name,
                         messages=self.messages,
                         response_format=response_model,  # type: ignore

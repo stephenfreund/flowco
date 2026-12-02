@@ -209,10 +209,6 @@ class FakeOpenAIClient:
         self.responses = list(responses or [])
         self.calls: List[tuple[str, Dict[str, Any]]] = []
         self.chat = SimpleNamespace(completions=_Completions(self, "chat.completions"))
-        # openai<1.92 only has parse() under client.beta. Removed after the SDK upgrade.
-        self.beta = SimpleNamespace(
-            chat=SimpleNamespace(completions=_Completions(self, "beta.chat.completions"))
-        )
         self.audio = SimpleNamespace(transcriptions=_Transcriptions(self))
 
     def _next(self, method: str, kwargs: Dict[str, Any]):
