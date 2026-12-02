@@ -1,0 +1,44 @@
+name: Live LLM tests
+
+# Real API calls against every supported model (a few cents per run).
+# Needs repository secrets OPENAI_API_KEY and ANTHROPIC_API_KEY; tests for a
+# provider whose key is missing are skipped.  Not run for pull requests,
+# which don't get access to secrets.
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: live-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends graphviz
+
+      - name: Install Flowco
+        run: |
+          python -m pip install --upgrade pip wheel setuptools
+          python -m pip install -e ".[test]"
+
+      - name: Live tests
+        env:
+          FLOWCO_ENVIRONMENT: cli
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python -m pytest -m live -rs -v

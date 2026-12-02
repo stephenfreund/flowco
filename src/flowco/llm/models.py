@@ -1,8 +1,11 @@
 from dataclasses import dataclass
-from multiprocessing import Value
 import os
-from typing import Dict, List
+from typing import Dict, List, Literal
+
 from openai.types.completion_usage import CompletionUsage
+
+ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
+REASONING_EFFORTS: List[str] = ["none", "low", "medium", "high", "xhigh", "max"]
 
 
 @dataclass
@@ -21,6 +24,11 @@ class Model:
     prompt_token_rate: float  # Rate per prompt token
     cached_token_rate: float  # Rate per cached token
 
+    # Reasoning models take `reasoning_effort` instead of `temperature`.
+    supports_reasoning_effort: bool = True
+    # Whether `reasoning_effort="none"` (reasoning switched off) is accepted.
+    supports_no_reasoning: bool = False
+
     def cost(self, usage: CompletionUsage) -> float:
         completion_cost = usage.completion_tokens * self.completion_token_rate
 
@@ -37,150 +45,117 @@ class Model:
 
         return completion_cost + prompt_cost
 
+    def effort_for(self, requested: str | None) -> str | None:
+        """The reasoning effort to actually send for a requested level."""
+        if requested is None or not self.supports_reasoning_effort:
+            return None
+        if requested == "none" and not self.supports_no_reasoning:
+            return "low"
+        return requested
 
-_models = {
-    "gpt-4o": Model(
-        name="gpt-4o-2024-11-20",
+
+DEFAULT_MODEL = "gpt-6.2-sol"
+DEFAULT_REASONING_EFFORT = "medium"
+
+# Used for quick, small requests (short labels, key checks, quick replies).
+FAST_MODEL = "gpt-6-luna"
+
+
+def _openai(
+    name: str, prompt: float, completion: float, cached: float, no_reasoning: bool
+) -> Model:
+    # Rates are $ per 1M tokens, matching litellm's model_cost table.
+    return Model(
+        name=name,
         use_proxy=False,
         api_key_name="OPENAI_API_KEY",
         supports_vision=True,
-        supports_audio=False,
-        supports_temperature=True,
-        supports_prediction=True,
-        completion_token_rate=10 / 10**6,
-        prompt_token_rate=2.50 / 10**6,
-        cached_token_rate=1.25 / 10**6,
-    ),
-    "gpt-4o-mini": Model(
-        name="gpt-4o-mini",
-        use_proxy=False,
-        api_key_name="OPENAI_API_KEY",
-        supports_vision=False,
-        supports_audio=False,
-        supports_temperature=True,
-        supports_prediction=True,
-        completion_token_rate=0.60 / 10**6,
-        prompt_token_rate=0.15 / 10**6,
-        cached_token_rate=0.075 / 10**6,
-    ),
-    "gpt-4.1": Model(
-        name="gpt-4.1",
-        use_proxy=False,
-        api_key_name="OPENAI_API_KEY",
-        supports_vision=True,
-        supports_audio=False,
-        supports_temperature=True,
-        supports_prediction=True,
-        completion_token_rate=8 / 10**6,
-        prompt_token_rate=2 / 10**6,
-        cached_token_rate=0.5 / 10**6,
-    ),
-    "gpt-4.1-mini": Model(
-        name="gpt-4.1-mini",
-        use_proxy=False,
-        api_key_name="OPENAI_API_KEY",
-        supports_vision=True,
-        supports_audio=False,
-        supports_temperature=True,
-        supports_prediction=True,
-        completion_token_rate=1.6 / 10**6,
-        prompt_token_rate=0.4 / 10**6,
-        cached_token_rate=0.1 / 10**6,
-    ),
-    "o3-mini": Model(
-        name="o3-mini",
-        use_proxy=False,
-        api_key_name="OPENAI_API_KEY",
-        supports_vision=False,
         supports_audio=False,
         supports_temperature=False,
         supports_prediction=False,
-        completion_token_rate=4.4 / 10**6,
-        prompt_token_rate=1.1 / 10**6,
-        cached_token_rate=0.55 / 10**6,
-    ),
-    "o4-mini": Model(
-        name="o4-mini",
-        use_proxy=False,
-        api_key_name="OPENAI_API_KEY",
+        prompt_token_rate=prompt / 10**6,
+        completion_token_rate=completion / 10**6,
+        cached_token_rate=cached / 10**6,
+        supports_reasoning_effort=True,
+        supports_no_reasoning=no_reasoning,
+    )
+
+
+def _anthropic(name: str, prompt: float, completion: float, cached: float) -> Model:
+    # Served through the local litellm proxy (see litellm-config.yaml).
+    # Claude 5.5 models reject sampling parameters and can't switch thinking off.
+    return Model(
+        name=name,
+        use_proxy=True,
+        api_key_name="ANTHROPIC_API_KEY",
         supports_vision=True,
         supports_audio=False,
         supports_temperature=False,
-        supports_prediction=True,
-        completion_token_rate=4.4 / 10**6,
-        prompt_token_rate=1.1 / 10**6,
-        cached_token_rate=0.275 / 10**6,
-    ),
-} | (
-    {
-        "claude-opus-4": Model(
-            name="claude-opus-4",
-            use_proxy=True,
-            supports_vision=True,
-            api_key_name="ANTHROPIC_API_KEY",
-            supports_audio=False,
-            supports_temperature=False,
-            supports_prediction=False,
-            completion_token_rate=75 / 10**6,
-            prompt_token_rate=15 / 10**6,
-            cached_token_rate=1.5 / 10**6,
-        ),
-        "claude-sonnet-4": Model(
-            name="claude-sonnet-4",
-            use_proxy=True,
-            supports_vision=True,
-            api_key_name="ANTHROPIC_API_KEY",
-            supports_audio=False,
-            supports_temperature=False,
-            supports_prediction=False,
-            completion_token_rate=15 / 10**6,
-            prompt_token_rate=3 / 10**6,
-            cached_token_rate=0.3 / 10**6,
-        ),
-        "claude-3-7-sonnet": Model(
-            name="claude-3-7-sonnet",
-            use_proxy=True,
-            supports_vision=True,
-            api_key_name="ANTHROPIC_API_KEY",
-            supports_audio=False,
-            supports_temperature=False,
-            supports_prediction=False,
-            completion_token_rate=15 / 10**6,
-            prompt_token_rate=3 / 10**6,
-            cached_token_rate=0.3 / 10**6,
-        ),
-        "claude-3-haiku": Model(
-            name="claude-3-haiku",
-            use_proxy=True,
-            api_key_name="ANTHROPIC_API_KEY",
-            supports_vision=False,
-            supports_audio=False,
-            supports_temperature=False,
-            supports_prediction=False,
-            completion_token_rate=4 / 10**6,
-            prompt_token_rate=0.8 / 10**6,
-            cached_token_rate=0.08 / 10**6,
-        ),
-    }
-    if "ANTHROPIC_API_KEY" in os.environ
-    else {}
-)
+        supports_prediction=False,
+        prompt_token_rate=prompt / 10**6,
+        completion_token_rate=completion / 10**6,
+        cached_token_rate=cached / 10**6,
+        supports_reasoning_effort=True,
+        supports_no_reasoning=False,
+    )
+
+
+_models: Dict[str, Model] = {
+    "gpt-6.2-sol": _openai("gpt-6.2-sol", 2.00, 10.00, 0.10, no_reasoning=False),
+    "gpt-6.2-astra": _openai("gpt-6.2-astra", 8.00, 40.00, 0.40, no_reasoning=False),
+    "gpt-6.1-terra": _openai("gpt-6.1-terra", 1.00, 5.00, 0.05, no_reasoning=True),
+    "gpt-6-luna": _openai("gpt-6-luna", 0.10, 0.50, 0.01, no_reasoning=True),
+    "claude-opus-5-5": _anthropic("claude-opus-5-5", 4.00, 20.00, 0.20),
+    "claude-sonnet-5-5": _anthropic("claude-sonnet-5-5", 2.00, 10.00, 0.10),
+    "claude-haiku-5-5": _anthropic("claude-haiku-5-5", 0.10, 0.50, 0.01),
+}
+
+# Retired or replaced model names, mapped to their replacements so that old
+# --model values, FLOWCO_MODEL settings and scripts keep working.
+MODEL_ALIASES: Dict[str, str] = {
+    "gpt-4o": "gpt-6.2-sol",
+    "gpt-4o-2024-11-20": "gpt-6.2-sol",
+    "gpt-4.1": "gpt-6.2-sol",
+    "gpt-4o-mini": "gpt-6-luna",
+    "gpt-4.1-mini": "gpt-6.1-terra",
+    "o1-mini": "gpt-6.1-terra",
+    "o3-mini": "gpt-6.1-terra",
+    "o4-mini": "gpt-6.1-terra",
+    "claude-opus-4": "claude-opus-5-5",
+    "claude-sonnet-4": "claude-sonnet-5-5",
+    "claude-3-7-sonnet": "claude-sonnet-5-5",
+    "claude-3-sonnet": "claude-sonnet-5-5",
+    "claude-3-haiku": "claude-haiku-5-5",
+}
+
+
+def canonical_model_name(model_name: str) -> str:
+    """Map an old model name to its replacement; other names are unchanged."""
+    return MODEL_ALIASES.get(model_name, model_name)
 
 
 def models_for_config() -> Dict[str, Model]:
-
     return _models
 
 
+def _has_key(model: Model) -> bool:
+    # OpenAI models are always offered (a default key may be supplied later).
+    # Other providers are only offered when their key is in the environment.
+    return model.api_key_name == "OPENAI_API_KEY" or model.api_key_name in os.environ
+
+
 def supported_models() -> List[str]:
-    return list(_models.keys())
+    return [name for name, model in _models.items() if _has_key(model)]
 
 
 def get_model(model_name: str) -> Model:
+    model_name = canonical_model_name(model_name)
     by_name = _models.get(model_name, None)
     if by_name is not None:
         return by_name
     for model in _models.values():
         if model.name == model_name:
             return model
-    raise ValueError(f"Model {model_name} not found")
+    raise ValueError(
+        f"Model {model_name} not found.  Supported models: {', '.join(_models)}"
+    )

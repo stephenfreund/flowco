@@ -70,8 +70,22 @@ def settings(ui_page: UIPage):
     if model != None:
         config().model = model
 
+    efforts = models.REASONING_EFFORTS
+    config().reasoning_effort = st.selectbox(
+        "Reasoning effort",
+        efforts,
+        (
+            efforts.index(config().reasoning_effort)
+            if config().reasoning_effort in efforts
+            else efforts.index(models.DEFAULT_REASONING_EFFORT)
+        ),
+        help="How much the LLM reasons before answering.  Higher is slower and costs more.",
+    )
+
     config().zero_temp = st.toggle(
-        "Use zero temperature for LLM", value=config().zero_temp
+        "Use zero temperature for LLM",
+        value=config().zero_temp,
+        help="Ignored by models that don't support temperature (all current models).",
     )
 
     # config().debug = st.toggle("Show llm messages [debugging]", value=config().debug)

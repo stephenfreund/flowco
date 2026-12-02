@@ -3,6 +3,7 @@ import datetime
 import json
 import sqlite3
 import sys
+import wave
 from typing import Any, Dict, Type, TypeVar
 
 import openai
@@ -10,7 +11,9 @@ from pydantic import BaseModel
 
 from flowco.assistant.flowco_keys import get_api_key
 from flowco.llm.assistant import Assistant, AssistantLogger
-from flowco.llm.models import get_model
+from flowco.llm.models import FAST_MODEL, get_model
+
+ANTHROPIC_KEY_CHECK_MODEL = "claude-haiku-5-5"
 from flowco.util.config import config
 from flowco.util.costs import add_cost, decrement_inflight, increment_inflight
 from flowco.util.output import debug, error, log, warn
@@ -124,17 +127,26 @@ class FlowcoAssistant(Assistant):
         return result
 
 
+def _temperature() -> float | None:
+    # Only sent to models that accept it; others log a one-time warning.
+    return 0 if config().zero_temp else None
+
+
 def flowco_assistant(
     id: str, prompt_key: str | None = None, **prompt_substitutions
 ) -> Assistant:
     model_name = config().model
     model = get_model(model_name)
-    temperature = 0 if config().zero_temp else None
     api_key = get_api_key(model.api_key_name)
     assert "functions" not in prompt_substitutions, "functions is a reserved key"
 
     assistant = FlowcoAssistant(
-        id, model_name, api_key=api_key, logger=FlowcoLogger(), temperature=temperature
+        id,
+        model.name,
+        api_key=api_key,
+        logger=FlowcoLogger(),
+        temperature=_temperature(),
+        reasoning_effort=config().reasoning_effort,
     )
     assistant.add_text("system", config().get_prompt("system-prompt"))
     if prompt_key:
@@ -144,17 +156,25 @@ def flowco_assistant(
     return assistant
 
 
+def _fast_assistant(id: str, **kwargs) -> FlowcoAssistant:
+    model = get_model(FAST_MODEL)
+    api_key = get_api_key(model.api_key_name)
+    return FlowcoAssistant(
+        id,
+        model.name,
+        api_key=api_key,
+        logger=FlowcoLogger(),
+        reasoning_effort="none",  # quick replies: no reasoning
+        **kwargs,
+    )
+
+
 def flowco_assistant_fast(
     id: str, prompt_key: str | None = None, **prompt_substitutions
 ) -> Assistant:
-    temperature = 0 if config().zero_temp else None
     assert "functions" not in prompt_substitutions, "functions is a reserved key"
 
-    model = get_model("gpt-4o-mini")
-    api_key = get_api_key(model.api_key_name)
-    assistant = FlowcoAssistant(
-        id, model.name, api_key=api_key, logger=FlowcoLogger(), temperature=temperature
-    )
+    assistant = _fast_assistant(id, temperature=_temperature())
     if prompt_key:
         assistant.add_text(
             "user", config().get_prompt(prompt_key, **prompt_substitutions)
@@ -162,53 +182,84 @@ def flowco_assistant_fast(
     return assistant
 
 
+# Output-token limit for short completions.  Reasoning tokens count against
+# this limit, so it is larger than the visible answer needs.
+FAST_MAX_TOKENS = 256
+
+
 def fast_text_complete(id: str, prompt: str) -> str:
-    model = get_model("gpt-4o-mini")
-    api_key = get_api_key(model.api_key_name)
-    assistant = FlowcoAssistant(
-        id, model.name, api_key=api_key, logger=FlowcoLogger(), max_tokens=10
-    )
+    assistant = _fast_assistant(id, max_tokens=FAST_MAX_TOKENS)
     assistant.add_text("user", prompt)
     return assistant.completion()
+
+
+TRANSCRIPTION_MODEL = "gpt-transcribe"
+TRANSCRIPTION_COST_PER_SECOND = 0.0045 / 60  # $0.0045 per minute
+
+
+def _wav_seconds(voice) -> float | None:
+    """Duration of a WAV file-like object, or None if it isn't a readable WAV."""
+    try:
+        pos = voice.tell()
+        with wave.open(voice, "rb") as w:
+            seconds = w.getnframes() / float(w.getframerate())
+        voice.seek(pos)
+        return seconds
+    except Exception:
+        try:
+            voice.seek(0)
+        except Exception:
+            pass
+        return None
 
 
 def fast_transcription(voice):
     api_key = get_api_key("OPENAI_API_KEY")
     client = openai.Client(api_key=api_key)
+    wav_seconds = _wav_seconds(voice)
     transcription = client.audio.transcriptions.create(
-        model="whisper-1", file=voice, response_format="verbose_json"
+        model=TRANSCRIPTION_MODEL, file=voice, response_format="json"
     )
-    cost = round(float(transcription.duration)) * 0.006 / 60
-    add_cost(cost)
+
+    # Billed by audio duration.  Prefer the duration the API reports; fall
+    # back to the length of the recording.
+    usage = getattr(transcription, "usage", None)
+    seconds = getattr(usage, "seconds", None) if usage is not None else None
+    if seconds is None:
+        seconds = wav_seconds
+    if seconds is None:
+        warn("Could not determine audio duration; transcription cost not recorded.")
+    else:
+        add_cost(float(seconds) * TRANSCRIPTION_COST_PER_SECOND)
     return transcription.text
+
+
+def _check_key(model_name: str) -> bool:
+    model = get_model(model_name)
+    api_key = get_api_key(model.api_key_name)
+    assistant = Assistant(
+        model.name,
+        api_key=api_key,
+        logger=FlowcoLogger(),
+        max_tokens=FAST_MAX_TOKENS,
+        reasoning_effort="none",
+    )
+    assistant.add_text("user", "Say hello")
+    assistant.completion()
+    return True
 
 
 def test_openai_key() -> bool:
     try:
-        model = get_model("gpt-4o-mini")
-        api_key = get_api_key(model.api_key_name)
-        assistant = Assistant(
-            model.name, api_key=api_key, logger=FlowcoLogger(), max_tokens=30
-        )
-        assistant.add_text("user", "Say hello")
-        assistant.completion()
-        return True
-    except Exception:
+        return _check_key(FAST_MODEL)
+    except Exception as e:
+        error(e)
         return False
 
 
 def test_anthropic_key() -> bool:
     try:
-        print(os.environ["ANTHROPIC_API_KEY"])
-        model = get_model("claude-3-haiku")
-        api_key = get_api_key(model.api_key_name)
-        assistant = Assistant(
-            model.name, api_key=api_key, logger=FlowcoLogger(), max_tokens=30
-        )
-        assistant.add_text("user", "Say hello")
-        x = assistant.completion()
-        print(x)
-        return True
+        return _check_key(ANTHROPIC_KEY_CHECK_MODEL)
     except Exception as e:
         error(e)
         return False

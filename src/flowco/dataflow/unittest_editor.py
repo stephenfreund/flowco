@@ -288,7 +288,7 @@
 #             type="pd.DataFrame[{'species': 'str', 'Beak length, mm': 'float', 'Beak depth, mm': 'float'}]"
 #         )
 
-#         config().model = "gpt-4o"
+# config().model = "gpt-6.2-sol"
 #         assistant = Assistant(
 #             "unit-test-input", preconditions=requirements, type=field_type
 #         )
@@ -339,7 +339,7 @@
 #             },
 #         }
 
-#         config().model = "gpt-4o"
+# config().model = "gpt-6.2-sol"
 #         assistant = Assistant("unit-test-inputs", requirements=requirements)
 
 #         class Result(BaseModel):

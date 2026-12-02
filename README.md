@@ -68,6 +68,27 @@ Or clone the repo and install as an editable package.
 ```bash
 pip3 install -e .
 ```
+
+#### Models
+
+The default model is `gpt-6.2-sol` with medium reasoning effort.  Choose
+another with `--model` (or `FLOWCO_MODEL`) and `--reasoning-effort` (or
+`FLOWCO_REASONING_EFFORT`), or in the Settings dialog.  OpenAI models:
+`gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`.  With
+`ANTHROPIC_API_KEY` set, `claude-opus-5-5`, `claude-sonnet-5-5` and
+`claude-haiku-5-5` are also available (through a local litellm proxy).
+
+#### Tests
+
+```bash
+pip3 install -e ".[test]"
+pytest              # offline unit tests (tests/unit)
+pytest -m live      # real API calls for every model; needs API keys, costs a few cents
+```
+
+CI runs the unit tests on every push and pull request, and the live tests on
+every push to `main` (using the `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`
+repository secrets).
 This installs a bunch of normal packages, a custom component for Streamlit, and then Flowco as an 
 editable package that you can run locally (rather than as the web service).
 

@@ -2,7 +2,11 @@ from copy import deepcopy
 from dataclasses import dataclass
 import inspect
 import os
+import secrets
+import socket
 import subprocess
+import sys
+import time
 import threading
 from time import sleep
 from typing import Any, Callable, Dict, Iterator, List, Literal, Type, TypeVar
@@ -193,8 +197,16 @@ class AssistantLogger:
         pass
 
 
-proxy_url = "http://0.0.0.0"
+proxy_host = "127.0.0.1"  # local only: the proxy holds the Anthropic key
+proxy_url = f"http://{proxy_host}"
 proxy_port = 4001
+proxy_startup_timeout = 90  # seconds
+
+
+def _port_open(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.5)
+        return s.connect_ex((host, port)) == 0
 
 
 class Assistant:
@@ -207,6 +219,7 @@ class Assistant:
         logger: AssistantLogger = AssistantLogger(),
         temperature: float | None = None,
         max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.model = get_model(model)
         self.api_key = api_key
@@ -216,43 +229,87 @@ class Assistant:
         self.logger = logger
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.reasoning_effort = reasoning_effort
+
+        if temperature is not None and not self.model.supports_temperature:
+            Assistant._warn_once(
+                self.logger,
+                f"Model {self.model.name} does not support temperature; ignoring temperature={temperature}.",
+            )
 
         if self.model.use_proxy:
             self.logger.warn(
                 f"Using proxy model {self.model.name}. This model is not suitable for production use."
             )
             self.start_proxy(api_key=api_key)
-            # shouldn't need a real key here...
+            # The proxy holds the provider key; clients authenticate with
+            # the proxy's own master key.
             self.client = openai.Client(
-                base_url=f"{proxy_url}:{proxy_port}", api_key=api_key
+                base_url=f"{proxy_url}:{proxy_port}",
+                api_key=Assistant.proxy_master_key,
             )
         else:
             self.client = openai.Client(api_key=api_key)
 
+    _warned: set = set()
+
+    @staticmethod
+    def _warn_once(logger: "AssistantLogger", message: str) -> None:
+        if message not in Assistant._warned:
+            Assistant._warned.add(message)
+            logger.warn(message)
+
     proxy_lock = threading.Lock()
     proxy_process: subprocess.Popen | None = None
+    # litellm requires a master key; a fresh random one per Flowco process.
+    proxy_master_key: str = "sk-flowco-" + secrets.token_hex(24)
 
     def start_proxy(self, api_key: str) -> None:
         with Assistant.proxy_lock:
-            import socket
-
-            if self.proxy_process:
+            if Assistant.proxy_process and Assistant.proxy_process.poll() is None:
                 self.logger.log("Proxy model already running")
                 return
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                if s.connect_ex(("localhost", proxy_port)) != 0:
-                    self.logger.log("Starting proxy model")
-                    config_file = os.path.dirname(__file__) + "/litellm-config.yaml"
-                    env = os.environ.copy()
-                    env[self.model.api_key_name] = api_key
-                    p = subprocess.Popen(
-                        f"litellm --port {proxy_port} --config {config_file}".split(
-                            " "
-                        ),
-                        env=env,
-                    )
-                    sleep(5)  # wait for the proxy to start
-                    Assistant.proxy_process = p
+            if _port_open(proxy_host, proxy_port):
+                self.logger.warn(
+                    f"Port {proxy_port} is already in use; assuming it is a Flowco proxy from this process."
+                )
+                return
+            self.logger.log("Starting proxy model")
+            Assistant.proxy_process = self._launch_proxy(api_key)
+
+    def _launch_proxy(self, api_key: str) -> subprocess.Popen:
+        config_file = os.path.dirname(__file__) + "/litellm-config.yaml"
+        env = os.environ.copy()
+        env[self.model.api_key_name] = api_key
+        env["LITELLM_MASTER_KEY"] = Assistant.proxy_master_key
+        # Run the proxy with this interpreter so it uses the same litellm
+        # version as Flowco, not whichever `litellm` is first on PATH.
+        p = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "litellm.proxy.proxy_cli",
+                "--host",
+                proxy_host,
+                "--port",
+                str(proxy_port),
+                "--config",
+                config_file,
+            ],
+            env=env,
+        )
+        # Wait until the proxy accepts connections.
+        deadline = time.monotonic() + proxy_startup_timeout
+        while not _port_open(proxy_host, proxy_port):
+            if p.poll() is not None:
+                raise AssistantError(
+                    f"The LLM proxy for {self.model.name} failed to start (exit code {p.returncode})."
+                )
+            if time.monotonic() > deadline:
+                p.terminate()
+                raise AssistantError(f"The LLM proxy for {self.model.name} did not start in time.")
+            sleep(0.25)
+        return p
 
     @staticmethod
     def stop_proxy() -> None:
@@ -452,17 +509,33 @@ class Assistant:
         cost = self.model.cost(usage)
         self.logger.charge_cost(cost)
 
+    def _check_finish_reason(self, finish_reason: str | None, allowed: List[str]) -> None:
+        if finish_reason in allowed:
+            return
+        if finish_reason == "length":
+            raise AssistantError(
+                "The LLM response was cut off because it reached the output token limit.  Try again."
+            )
+        if finish_reason == "content_filter":
+            raise AssistantError("The LLM declined to answer this request.")
+        raise AssistantError(f"Unexpected LLM finish reason: {finish_reason}")
+
     def _args(self, prediction: str | None = None) -> Dict[str, Any]:
         args = {}
-        if self.model.supports_temperature:
+        if self.model.supports_temperature and self.temperature is not None:
             args["temperature"] = self.temperature
+
+        effort = self.model.effort_for(self.reasoning_effort)
+        if effort is not None:
+            args["reasoning_effort"] = effort
 
         if self.model.supports_prediction and prediction is not None:
             args["prediction"] = ChatCompletionPredictionContentParam(
                 type="content", content=prediction
             )
         if self.max_tokens is not None:
-            args["max_tokens"] = self.max_tokens
+            # Reasoning models reject `max_tokens`; this limit includes reasoning tokens.
+            args["max_completion_tokens"] = self.max_tokens
 
         if len(self.functions) > 0:
             args["tools"] = [tool.function_schema for tool in self.functions.values()]
@@ -494,10 +567,7 @@ class Assistant:
                         full_completion_text += content
 
                     # stop or do tool calls
-                    assert choice.finish_reason in [
-                        "stop",
-                        "tool_calls", 
-                    ], f"Unexpected finish reason: {choice.finish_reason}"
+                    self._check_finish_reason(choice.finish_reason, ["stop", "tool_calls"])
                     if choice.finish_reason == "stop":
                         break
                     assert choice.message.tool_calls, "No tool calls"
@@ -536,7 +606,12 @@ class Assistant:
                                 index = tool_call.index
 
                                 if index not in final_tool_calls:
-                                    final_tool_calls[index] = tool_call
+                                    # Copy, so appending later argument pieces
+                                    # doesn't also double the first piece.
+                                    final_tool_calls[index] = tool_call.model_copy(
+                                        deep=True
+                                    )
+                                    continue
 
                                 if tool_call.function:
                                     function = final_tool_calls[index].function
@@ -585,7 +660,7 @@ class Assistant:
             try:
                 while True:
                     client = self.client
-                    completion = client.beta.chat.completions.parse(
+                    completion = client.chat.completions.parse(
                         model=self.model.name,
                         messages=self.messages,
                         response_format=response_model,  # type: ignore
@@ -603,10 +678,7 @@ class Assistant:
                     self._add_completion(message)
 
                     # stop or do tool calls
-                    assert choice.finish_reason in [
-                        "stop",
-                        "tool_calls",
-                    ], f"Unexpected finish reason: {choice.finish_reason}"
+                    self._check_finish_reason(choice.finish_reason, ["stop", "tool_calls"])
                     if choice.finish_reason == "stop":
                         parsed = completion.choices[0].message.parsed
                         assert parsed is not None, "parsed is None"
@@ -628,7 +700,7 @@ class Assistant:
             try:
                 while True:
                     client = self.client
-                    completion = client.beta.chat.completions.parse(
+                    completion = client.chat.completions.parse(
                         model=self.model.name,
                         messages=self.messages,
                         response_format=response_model,  # type: ignore
@@ -647,10 +719,7 @@ class Assistant:
                     self._add_completion(message)
 
                     # stop or do tool calls
-                    assert choice.finish_reason in [
-                        "stop",
-                        "tool_calls",
-                    ], f"Unexpected finish reason: {choice.finish_reason}"
+                    self._check_finish_reason(choice.finish_reason, ["stop", "tool_calls"])
                     if choice.finish_reason == "stop":
                         parsed = completion.choices[0].message.parsed
                         assert parsed is not None, "parsed is None"
@@ -681,7 +750,7 @@ class Assistant:
             try:
                 while True:
                     client = self.client
-                    completion = client.beta.chat.completions.parse(
+                    completion = client.chat.completions.parse(
                         model=self.model.name,
                         messages=self.messages,
                         response_format=response_model,  # type: ignore
@@ -703,18 +772,17 @@ class Assistant:
                         assistant = Assistant(
                             model=self.model.name,
                             api_key=self.api_key,
-                            functions=self.functions,
+                            functions=[d.function for d in self.functions.values()],
                             logger=self.logger,
                             temperature=self.temperature,
                             max_tokens=self.max_tokens,
+                            reasoning_effort=self.reasoning_effort,
                         )
                         assistant.messages = deepcopy(self.messages)
                         assistant._add_completion(message)
 
                         # stop or do tool calls
-                        assert choice.finish_reason in [
-                            "stop",
-                        ], f"Unexpected finish reason: {choice.finish_reason}"
+                        self._check_finish_reason(choice.finish_reason, ["stop"])
 
                         parsed = parsed_choice.message.parsed
                         assert parsed is not None, "parsed is None"
