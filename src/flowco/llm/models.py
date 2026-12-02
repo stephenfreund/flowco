@@ -162,8 +162,6 @@ _models = {
             cached_token_rate=0.08 / 10**6,
         ),
     }
-    if "ANTHROPIC_API_KEY" in os.environ
-    else {}
 )
 
 
@@ -172,8 +170,14 @@ def models_for_config() -> Dict[str, Model]:
     return _models
 
 
+def _has_key(model: Model) -> bool:
+    # OpenAI models are always offered (a default key may be supplied later).
+    # Other providers are only offered when their key is in the environment.
+    return model.api_key_name == "OPENAI_API_KEY" or model.api_key_name in os.environ
+
+
 def supported_models() -> List[str]:
-    return list(_models.keys())
+    return [name for name, model in _models.items() if _has_key(model)]
 
 
 def get_model(model_name: str) -> Model:

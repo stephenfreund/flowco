@@ -242,17 +242,18 @@ class Assistant:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 if s.connect_ex(("localhost", proxy_port)) != 0:
                     self.logger.log("Starting proxy model")
-                    config_file = os.path.dirname(__file__) + "/litellm-config.yaml"
-                    env = os.environ.copy()
-                    env[self.model.api_key_name] = api_key
-                    p = subprocess.Popen(
-                        f"litellm --port {proxy_port} --config {config_file}".split(
-                            " "
-                        ),
-                        env=env,
-                    )
-                    sleep(5)  # wait for the proxy to start
-                    Assistant.proxy_process = p
+                    Assistant.proxy_process = self._launch_proxy(api_key)
+
+    def _launch_proxy(self, api_key: str) -> subprocess.Popen:
+        config_file = os.path.dirname(__file__) + "/litellm-config.yaml"
+        env = os.environ.copy()
+        env[self.model.api_key_name] = api_key
+        p = subprocess.Popen(
+            f"litellm --port {proxy_port} --config {config_file}".split(" "),
+            env=env,
+        )
+        sleep(5)  # wait for the proxy to start
+        return p
 
     @staticmethod
     def stop_proxy() -> None:
@@ -536,7 +537,12 @@ class Assistant:
                                 index = tool_call.index
 
                                 if index not in final_tool_calls:
-                                    final_tool_calls[index] = tool_call
+                                    # Copy, so appending later argument pieces
+                                    # doesn't also double the first piece.
+                                    final_tool_calls[index] = tool_call.model_copy(
+                                        deep=True
+                                    )
+                                    continue
 
                                 if tool_call.function:
                                     function = final_tool_calls[index].function
@@ -703,7 +709,7 @@ class Assistant:
                         assistant = Assistant(
                             model=self.model.name,
                             api_key=self.api_key,
-                            functions=self.functions,
+                            functions=[d.function for d in self.functions.values()],
                             logger=self.logger,
                             temperature=self.temperature,
                             max_tokens=self.max_tokens,

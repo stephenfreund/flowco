@@ -84,6 +84,13 @@ devel = [
     "webdriver-manager",
 ]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "live: calls real LLM APIs (needs API keys, costs money); run with -m live",
+]
+addopts = "-m 'not live'"
+
 [tool.hatch.build.hooks.custom]
 hooks = ["hatch_build.Hook"]
 
