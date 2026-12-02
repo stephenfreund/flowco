@@ -81,16 +81,23 @@ _FIGURE_TRACKING_CODE = textwrap.dedent(
 
     _flowco_mfig.Figure.__init__ = _flowco_figure_init
 
+    # Mark figures pyplot registers: the inline backend shows (and then
+    # closes) those itself, so they must not be shown again.
+    _flowco_Gcf = _flowco_pylab_helpers.Gcf
+    _flowco_orig_set_active = _flowco_Gcf.set_active.__func__
+
+    def _flowco_set_active(cls, manager):
+        manager.canvas.figure._flowco_pyplot = True
+        return _flowco_orig_set_active(cls, manager)
+
+    _flowco_Gcf.set_active = classmethod(_flowco_set_active)
+
     def _flowco_track_figures():
         _flowco_new_figures.clear()
 
     def _flowco_show_unmanaged_figures():
-        managed = {
-            id(m.canvas.figure)
-            for m in _flowco_pylab_helpers.Gcf.get_all_fig_managers()
-        }
         for fig in _flowco_new_figures:
-            if id(fig) not in managed and fig.axes:
+            if not getattr(fig, "_flowco_pyplot", False) and fig.axes:
                 _flowco_display(fig)
         _flowco_new_figures.clear()
     """
