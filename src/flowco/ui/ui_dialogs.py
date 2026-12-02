@@ -2,7 +2,7 @@ import os
 
 import numpy as np
 from flowco.assistant.flowco_assistant import test_openai_key, test_anthropic_key
-from flowco.assistant.flowco_keys import set_api_key
+from flowco.assistant.flowco_keys import has_api_key, set_api_key
 from flowco.llm import models
 from flowco.llm.assistant import Assistant
 from typing import Callable
@@ -29,7 +29,7 @@ def settings(ui_page: UIPage):
     )
 
     if openai_key:
-        set_api_key("OPENAI_API_KEY", openai_key)
+        set_api_key("OPENAI_API_KEY", openai_key.strip())
 
 
     anthropic_key = st.text_input(
@@ -39,19 +39,18 @@ def settings(ui_page: UIPage):
     )
 
     if anthropic_key:
-        Assistant.stop_proxy()
-        set_api_key("ANTHROPIC_API_KEY", anthropic_key)
+        set_api_key("ANTHROPIC_API_KEY", anthropic_key.strip())
 
 
     if st.button("Test keys"):
-        if "OPENAI_API_KEY" not in os.environ:
+        if not has_api_key("OPENAI_API_KEY"):
             st.error("OpenAI API key is not set")
         elif test_openai_key():
             st.success("OpenAI API key is valid")
         else:
             st.error("OpenAI API key is invalid")
 
-        if "ANTHROPIC_API_KEY" not in os.environ:
+        if not has_api_key("ANTHROPIC_API_KEY"):
             st.error("Anthropic API key is not set")
         elif test_anthropic_key():
             st.success("Anthropic API key is valid")
@@ -59,7 +58,7 @@ def settings(ui_page: UIPage):
             st.error("Anthropic API key is invalid")
 
 
-    supported_models = models.supported_models()
+    supported_models = models.supported_models(has_api_key)
     current_model = (
         supported_models.index(config().model)
         if config().model in supported_models

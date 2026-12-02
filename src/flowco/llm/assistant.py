@@ -241,9 +241,9 @@ class Assistant:
             self.logger.warn(
                 f"Using proxy model {self.model.name}. This model is not suitable for production use."
             )
-            self.start_proxy(api_key=api_key)
-            # The proxy holds the provider key; clients authenticate with
-            # the proxy's own master key.
+            self.start_proxy()
+            # Clients authenticate to the proxy with its master key; the
+            # user's Anthropic key travels in each request body (see _args).
             self.client = openai.Client(
                 base_url=f"{proxy_url}:{proxy_port}",
                 api_key=Assistant.proxy_master_key,
@@ -264,7 +264,7 @@ class Assistant:
     # litellm requires a master key; a fresh random one per Flowco process.
     proxy_master_key: str = "sk-flowco-" + secrets.token_hex(24)
 
-    def start_proxy(self, api_key: str) -> None:
+    def start_proxy(self) -> None:
         with Assistant.proxy_lock:
             if Assistant.proxy_process and Assistant.proxy_process.poll() is None:
                 self.logger.log("Proxy model already running")
@@ -275,12 +275,14 @@ class Assistant:
                 )
                 return
             self.logger.log("Starting proxy model")
-            Assistant.proxy_process = self._launch_proxy(api_key)
+            Assistant.proxy_process = self._launch_proxy()
 
-    def _launch_proxy(self, api_key: str) -> subprocess.Popen:
+    def _launch_proxy(self) -> subprocess.Popen:
         config_file = os.path.dirname(__file__) + "/litellm-config.yaml"
         env = os.environ.copy()
-        env[self.model.api_key_name] = api_key
+        # The proxy is shared by all users of this process, so it must not
+        # fall back to a server-wide provider key.
+        env.pop(self.model.api_key_name, None)
         env["LITELLM_MASTER_KEY"] = Assistant.proxy_master_key
         # Run the proxy with this interpreter so it uses the same litellm
         # version as Flowco, not whichever `litellm` is first on PATH.
@@ -539,6 +541,10 @@ class Assistant:
 
         if len(self.functions) > 0:
             args["tools"] = [tool.function_schema for tool in self.functions.values()]
+
+        if self.model.use_proxy:
+            # This user's provider key, per request (the proxy holds none).
+            args["extra_body"] = {"api_key": self.api_key}
         return args
 
     def completion(self, prediction: str | None = None) -> str:

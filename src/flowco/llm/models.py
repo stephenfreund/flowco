@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 import os
-from typing import Dict, List, Literal
+from typing import Callable, Dict, List, Literal
 
 from openai.types.completion_usage import CompletionUsage
 
@@ -138,14 +138,17 @@ def models_for_config() -> Dict[str, Model]:
     return _models
 
 
-def _has_key(model: Model) -> bool:
-    # OpenAI models are always offered (a default key may be supplied later).
-    # Other providers are only offered when their key is in the environment.
-    return model.api_key_name == "OPENAI_API_KEY" or model.api_key_name in os.environ
-
-
-def supported_models() -> List[str]:
-    return [name for name, model in _models.items() if _has_key(model)]
+def supported_models(has_key: Callable[[str], bool] | None = None) -> List[str]:
+    """Models to offer.  OpenAI models are always offered (a default key may be
+    supplied later); other providers only when `has_key(api_key_name)` is true.
+    By default that checks the environment; the UI passes the user's key store."""
+    if has_key is None:
+        has_key = lambda name: name in os.environ  # noqa: E731
+    return [
+        name
+        for name, model in _models.items()
+        if model.api_key_name == "OPENAI_API_KEY" or has_key(model.api_key_name)
+    ]
 
 
 def get_model(model_name: str) -> Model:
