@@ -239,5 +239,54 @@ def test_proxy_models_go_through_local_proxy(fake_openai, rec_logger, no_proxy, 
     assert proxied, "expected at least one proxied (Anthropic) model"
     Assistant(proxied[0], api_key="sk-ant-test", logger=rec_logger)
     kwargs = fake_openai.clients[-1].client_kwargs
-    assert "4001" in kwargs["base_url"]
-    assert kwargs["api_key"] == "sk-ant-test"
+    assert kwargs["base_url"] == "http://127.0.0.1:4001"
+    # The client authenticates to the proxy, never sends the Anthropic key itself.
+    assert kwargs["api_key"] == Assistant.proxy_master_key
+    assert no_proxy == ["sk-ant-test"]
+
+
+def test_proxy_launched_with_same_interpreter(monkeypatch, rec_logger, anthropic_key):
+    import subprocess
+    import sys
+
+    launched = {}
+
+    class FakePopen:
+        def __init__(self, args, env):
+            launched["args"], launched["env"] = args, env
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    monkeypatch.setattr("flowco.llm.assistant._port_open", lambda h, p: True)
+    a = Assistant.__new__(Assistant)
+    a.model = models.get_model("claude-haiku-5-5")
+    a._launch_proxy("sk-ant-test")
+    assert launched["args"][:3] == [sys.executable, "-m", "litellm.proxy.proxy_cli"]
+    assert launched["args"][launched["args"].index("--config") + 1].endswith("litellm-config.yaml")
+    args = launched["args"]
+    assert args[args.index("--host") + 1] == "127.0.0.1"
+    assert launched["env"]["ANTHROPIC_API_KEY"] == "sk-ant-test"
+    assert launched["env"]["LITELLM_MASTER_KEY"] == Assistant.proxy_master_key
+    assert Assistant.proxy_master_key.startswith("sk-flowco-")
+
+
+def test_proxy_that_dies_raises_clear_error(monkeypatch, anthropic_key):
+    import subprocess
+
+    class DeadPopen:
+        returncode = 1
+
+        def __init__(self, args, env):
+            pass
+
+        def poll(self):
+            return 1
+
+    monkeypatch.setattr(subprocess, "Popen", DeadPopen)
+    monkeypatch.setattr("flowco.llm.assistant._port_open", lambda h, p: False)
+    a = Assistant.__new__(Assistant)
+    a.model = models.get_model("claude-haiku-5-5")
+    with pytest.raises(AssistantError, match="failed to start"):
+        a._launch_proxy("k")

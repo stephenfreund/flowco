@@ -39,6 +39,7 @@ def no_proxy(monkeypatch):
 
     monkeypatch.setattr(Assistant, "_launch_proxy", fake_launch)
     monkeypatch.setattr(Assistant, "proxy_process", None)
+    monkeypatch.setattr("flowco.llm.assistant._port_open", lambda host, port: False)
     return launched
 
 

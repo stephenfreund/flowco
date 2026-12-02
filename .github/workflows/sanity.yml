@@ -25,7 +25,12 @@ jobs:
         run: python -m pip install --upgrade pip wheel setuptools hatch
   
       - name: Install in editable mode
-        run: python -m pip install -e .
+        run: python -m pip install -e ".[test]"
+
+      - name: Unit tests
+        env:
+          FLOWCO_ENVIRONMENT: cli
+        run: python -m pytest tests/unit -q
 
       - name: Check help message
         run: python -m flowco --help
