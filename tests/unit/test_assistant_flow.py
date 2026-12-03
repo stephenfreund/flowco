@@ -24,6 +24,13 @@ def make(rec_logger, **kwargs) -> Assistant:
     return a
 
 
+def make_chat_tools(rec_logger, **kwargs) -> Assistant:
+    """A tool-using assistant on the chat-completions path (Claude, via the proxy)."""
+    a = Assistant("claude-haiku-5-5", api_key="sk-ant-test", logger=rec_logger, **kwargs)
+    a.add_text("user", "hello")
+    return a
+
+
 def last_call(fake_openai):
     return fake_openai.calls[-1]
 
@@ -62,12 +69,12 @@ def add_numbers(a: int, b: int) -> ToolCallResult:
     return ToolCallResult(user_message=f"sum={a + b}")
 
 
-def test_tool_call_loop(fake_openai, rec_logger):
+def test_tool_call_loop(fake_openai, rec_logger, no_proxy, anthropic_key):
     fake_openai.queue(
         fakes.completion(tool_calls=[fakes.tool_call("call_1", "add_numbers", {"a": 2, "b": 3})]),
         fakes.completion("done"),
     )
-    a = make(rec_logger, functions=[add_numbers])
+    a = make_chat_tools(rec_logger, functions=[add_numbers])
 
     text = a.completion()
 
@@ -83,7 +90,7 @@ def test_tool_call_loop(fake_openai, rec_logger):
     assert len(rec_logger.costs) == 2
 
 
-def test_tool_error_is_reported_to_model(fake_openai, rec_logger):
+def test_tool_error_is_reported_to_model(fake_openai, rec_logger, no_proxy, anthropic_key):
     def boom() -> ToolCallResult:
         """Always fails."""
         raise RuntimeError("kaput")
@@ -92,7 +99,7 @@ def test_tool_error_is_reported_to_model(fake_openai, rec_logger):
         fakes.completion(tool_calls=[fakes.tool_call("c", "boom", {})]),
         fakes.completion("ok"),
     )
-    a = make(rec_logger, functions=[boom])
+    a = make_chat_tools(rec_logger, functions=[boom])
     a.completion()
     assert "kaput" in a.messages[2]["content"]
 
@@ -120,18 +127,142 @@ def test_stream_text(fake_openai, rec_logger):
     assert a.messages[-1]["content"] == "Hello"
 
 
-def test_stream_tool_call_split_across_chunks(fake_openai, rec_logger):
+def test_stream_tool_call_split_across_chunks(fake_openai, rec_logger, no_proxy, anthropic_key):
     fake_openai.queue(
         fakes.stream(tool=("call_9", "add_numbers", {"a": 40, "b": 2})),
         fakes.stream(["answer"]),
     )
-    a = make(rec_logger, functions=[add_numbers])
+    a = make_chat_tools(rec_logger, functions=[add_numbers])
 
     out = "".join(a.stream())
 
     assert "sum=42" in out and out.endswith("answer")
     assert a.messages[2]["role"] == "tool"
     assert a.messages[2]["tool_call_id"] == "call_9"
+
+
+# ---- tool calls on OpenAI models: Responses API ----
+#
+# OpenAI's reasoning models reject function tools with reasoning on
+# /v1/chat/completions, so tool-using requests go to /v1/responses.
+
+
+def test_openai_tool_requests_use_responses_api(fake_openai, rec_logger):
+    fake_openai.queue(
+        fakes.response(calls=[("call_1", "add_numbers", {"a": 2, "b": 3})]),
+        fakes.response("done", use=fakes.usage(1000, 100, cached=200)),
+    )
+    a = make(rec_logger, functions=[add_numbers])
+
+    text = a.completion()
+
+    assert "sum=5" in text and text.endswith("done")
+    assert [m for m, _ in fake_openai.calls] == ["responses.create"] * 2
+    first = fake_openai.calls[0][1]
+    assert first["model"] == a.model.name
+    assert first["store"] is False
+    assert "reasoning" not in first  # no effort requested
+    assert "reasoning_effort" not in first and "messages" not in first
+    tool = first["tools"][0]
+    assert tool["type"] == "function" and tool["name"] == "add_numbers"
+    assert tool["parameters"]["properties"].keys() == {"a", "b"}
+    assert first["input"] == [{"role": "user", "content": [{"type": "input_text", "text": "hello"}]}]
+
+    # The second request replays the call and its output.
+    second = fake_openai.calls[1][1]["input"]
+    assert second[1] == {
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": "add_numbers",
+        "arguments": '{"a": 2, "b": 3}',
+    }
+    assert second[2] == {"type": "function_call_output", "call_id": "call_1", "output": "sum=5"}
+
+    # The conversation is kept in chat form.
+    assert [m["role"] for m in a.messages] == ["user", "assistant", "tool", "assistant"]
+    assert a.messages[-1]["content"] == "done"
+    assert rec_logger.costs[1] == pytest.approx(a.model.cost(fakes.usage(1000, 100, cached=200)))
+
+
+def test_openai_tool_requests_send_effort_and_limit(fake_openai, rec_logger):
+    fake_openai.queue(fakes.response("ok"))
+    a = Assistant(
+        "gpt-6.2-sol",
+        api_key="sk-test",
+        logger=rec_logger,
+        functions=[add_numbers],
+        reasoning_effort="high",
+        max_tokens=500,
+    )
+    a.add_text("system", "be brief")
+    a.add_image("user", "data:image/png;base64,AAAA")
+    a.completion()
+    kwargs = last_call(fake_openai)[1]
+    assert kwargs["reasoning"] == {"effort": "high"}
+    assert kwargs["max_output_tokens"] == 500
+    assert "temperature" not in kwargs
+    assert kwargs["input"][0]["role"] == "system"
+    assert kwargs["input"][1]["content"][0] == {
+        "type": "input_image",
+        "image_url": "data:image/png;base64,AAAA",
+        "detail": "high",
+    }
+
+
+def test_openai_stream_with_tools_uses_responses_api(fake_openai, rec_logger):
+    fake_openai.queue(
+        fakes.response_stream(["Let me add. "], calls=[("call_9", "add_numbers", {"a": 40, "b": 2})]),
+        fakes.response_stream(["The ", "answer"]),
+    )
+    a = make(rec_logger, functions=[add_numbers])
+
+    pieces = list(a.stream())
+
+    assert pieces[0] == "Let me add. "
+    out = "".join(pieces)
+    assert "sum=42" in out and out.endswith("The answer")
+    assert fake_openai.calls[0][1]["stream"] is True
+    assert a.messages[1]["content"] == "Let me add. "
+    assert a.messages[1]["tool_calls"][0]["id"] == "call_9"
+    assert a.messages[2] == {"role": "tool", "tool_call_id": "call_9", "content": "sum=42"}
+    assert len(rec_logger.costs) == 2
+
+
+def test_openai_stream_without_tools_stays_on_chat(fake_openai, rec_logger):
+    fake_openai.queue(fakes.stream(["hi"]))
+    "".join(make(rec_logger).stream())
+    assert last_call(fake_openai)[0] == "chat.completions.create"
+
+
+def test_responses_api_truncated_reply_raises(fake_openai, rec_logger):
+    fake_openai.queue(fakes.response_stream(["par"], status="incomplete", incomplete_reason="max_output_tokens"))
+    a = make(rec_logger, functions=[add_numbers])
+    with pytest.raises(AssistantError, match="output token limit"):
+        list(a.stream())
+
+
+def test_responses_api_errors_become_assistant_errors(fake_openai, rec_logger):
+    fake_openai.queue(_api_error(openai.BadRequestError, 400))
+    a = make(rec_logger, functions=[add_numbers])
+    with pytest.raises(AssistantError, match="Bad Request"):
+        a.completion()
+
+
+def test_responses_api_tool_image_result(fake_openai, rec_logger):
+    def plot() -> ToolCallResult:
+        """Make a plot."""
+        return ToolCallResult(
+            user_message="plotted",
+            content={"type": "image_url", "image_url": {"url": "data:image/png;base64,BBBB"}},
+        )
+
+    fake_openai.queue(fakes.response(calls=[("c", "plot", {})]), fakes.response("see image"))
+    a = make(rec_logger, functions=[plot])
+    a.completion()
+    second = fake_openai.calls[1][1]["input"]
+    assert second[2]["type"] == "function_call_output"
+    assert second[3]["role"] == "user"
+    assert second[3]["content"][1]["type"] == "input_image"
 
 
 # ---- structured output ----
@@ -281,11 +412,12 @@ def test_proxy_launched_with_same_interpreter(monkeypatch, rec_logger, anthropic
     monkeypatch.setattr("flowco.llm.assistant._port_open", lambda h, p: True)
     a = Assistant.__new__(Assistant)
     a.model = models.get_model("claude-haiku-5-5")
-    a._launch_proxy()
+    a._launch_proxy(4001)
     assert launched["args"][:3] == [sys.executable, "-m", "litellm.proxy.proxy_cli"]
     assert launched["args"][launched["args"].index("--config") + 1].endswith("litellm-config.yaml")
     args = launched["args"]
     assert args[args.index("--host") + 1] == "127.0.0.1"
+    assert args[args.index("--port") + 1] == "4001"
     # No server-wide Anthropic key for the shared proxy to fall back on.
     assert "ANTHROPIC_API_KEY" not in launched["env"]
     assert launched["env"]["LITELLM_MASTER_KEY"] == Assistant.proxy_master_key
@@ -309,4 +441,15 @@ def test_proxy_that_dies_raises_clear_error(monkeypatch, anthropic_key):
     a = Assistant.__new__(Assistant)
     a.model = models.get_model("claude-haiku-5-5")
     with pytest.raises(AssistantError, match="failed to start"):
-        a._launch_proxy()
+        a._launch_proxy(4001)
+
+
+def test_busy_proxy_port_gets_own_proxy(fake_openai, rec_logger, no_proxy, anthropic_key, monkeypatch):
+    # A proxy left on the port by another Flowco process only accepts that
+    # process's master key, so never reuse it: start ours on a free port.
+    monkeypatch.setattr("flowco.llm.assistant._port_open", lambda h, p: p == 4001)
+    monkeypatch.setattr("flowco.llm.assistant._free_port", lambda h: 51234)
+    Assistant("claude-haiku-5-5", api_key="sk-ant-test", logger=rec_logger)
+    assert no_proxy == ["claude-haiku-5-5"]
+    assert fake_openai.clients[-1].client_kwargs["base_url"] == "http://127.0.0.1:51234"
+    assert Assistant.proxy_port == 51234

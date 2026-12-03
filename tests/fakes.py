@@ -176,6 +176,113 @@ def stream(
     return chunks
 
 
+# ---- Responses API (/v1/responses) ----
+
+
+def response(
+    text: Optional[str] = None,
+    calls: List[tuple[str, str, Dict[str, Any]]] = (),
+    status: str = "completed",
+    incomplete_reason: Optional[str] = None,
+    use: Optional[CompletionUsage] = None,
+):
+    """A Responses API reply: optional text, then function calls (id, name, args)."""
+    from openai.types.responses import Response
+
+    u = use or usage()
+    output: List[Dict[str, Any]] = []
+    if text is not None:
+        output.append(
+            {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": text, "annotations": []}],
+            }
+        )
+    for call_id, name, args in calls:
+        output.append(
+            {
+                "type": "function_call",
+                "call_id": call_id,
+                "name": name,
+                "arguments": json.dumps(args),
+            }
+        )
+    return Response.model_validate(
+        {
+            "id": "resp_test",
+            "created_at": 0,
+            "model": "fake",
+            "object": "response",
+            "output": output,
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+            "status": status,
+            "incomplete_details": (
+                {"reason": incomplete_reason} if incomplete_reason else None
+            ),
+            "usage": {
+                "input_tokens": u.prompt_tokens,
+                "output_tokens": u.completion_tokens,
+                "total_tokens": u.total_tokens,
+                "input_tokens_details": {
+                    "cached_tokens": u.prompt_tokens_details.cached_tokens or 0,
+                    "cache_write_tokens": 0,
+                },
+                "output_tokens_details": {"reasoning_tokens": 0},
+            },
+        }
+    )
+
+
+def response_stream(text_pieces: List[str] = (), **kwargs) -> List[Any]:
+    """Events for a streamed Responses API reply ending in response.completed
+    (or response.incomplete, for status="incomplete")."""
+    from openai.types.responses import (
+        ResponseCompletedEvent,
+        ResponseIncompleteEvent,
+        ResponseTextDeltaEvent,
+    )
+
+    final = response("".join(text_pieces) if text_pieces else None, **kwargs)
+    events: List[Any] = [
+        ResponseTextDeltaEvent(
+            type="response.output_text.delta",
+            delta=p,
+            item_id="msg_1",
+            output_index=0,
+            content_index=0,
+            sequence_number=i,
+            logprobs=[],
+        )
+        for i, p in enumerate(text_pieces)
+    ]
+    if final.status == "incomplete":
+        events.append(
+            ResponseIncompleteEvent(
+                type="response.incomplete", response=final, sequence_number=len(events)
+            )
+        )
+    else:
+        events.append(
+            ResponseCompletedEvent(
+                type="response.completed", response=final, sequence_number=len(events)
+            )
+        )
+    return events
+
+
+class _Responses:
+    def __init__(self, client: "FakeOpenAIClient"):
+        self._client = client
+
+    def create(self, **kwargs):
+        return self._client._next("responses.create", kwargs)
+
+
 class _Completions:
     def __init__(self, client: "FakeOpenAIClient", kind: str):
         self._client = client
@@ -199,22 +306,23 @@ class _Transcriptions:
 class FakeOpenAIClient:
     """Stands in for openai.Client.
 
-    `responses` is a queue: each API call pops the next item. An item may be a
+    `queue` holds scripted replies: each API call pops the next item. An item may be a
     response object, a list of chunks (returned as an iterator, for stream=True),
     or an exception instance (raised).
     """
 
     def __init__(self, responses: List[Any] | None = None, **client_kwargs):
         self.client_kwargs = client_kwargs
-        self.responses = list(responses or [])
+        self.queue = list(responses or [])
         self.calls: List[tuple[str, Dict[str, Any]]] = []
         self.chat = SimpleNamespace(completions=_Completions(self, "chat.completions"))
         self.audio = SimpleNamespace(transcriptions=_Transcriptions(self))
+        self.responses = _Responses(self)
 
     def _next(self, method: str, kwargs: Dict[str, Any]):
         self.calls.append((method, kwargs))
-        assert self.responses, f"Unexpected extra API call: {method}"
-        r = self.responses.pop(0)
+        assert self.queue, f"Unexpected extra API call: {method}"
+        r = self.queue.pop(0)
         if isinstance(r, BaseException):
             raise r
         if isinstance(r, list):
@@ -226,11 +334,11 @@ class FakeOpenAIFactory:
     """Replaces openai.Client; every client it builds shares one response queue."""
 
     def __init__(self):
-        self.responses: List[Any] = []
+        self._queue: List[Any] = []
         self.clients: List[FakeOpenAIClient] = []
 
     def queue(self, *responses):
-        self.responses.extend(responses)
+        self._queue.extend(responses)
 
     @property
     def calls(self):
@@ -238,6 +346,6 @@ class FakeOpenAIFactory:
 
     def __call__(self, **kwargs) -> FakeOpenAIClient:
         client = FakeOpenAIClient(**kwargs)
-        client.responses = self.responses  # shared queue
+        client.queue = self._queue  # shared queue
         self.clients.append(client)
         return client

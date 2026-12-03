@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from flowco.dataflow.layout import layout_dfg
 import textwrap
 from typing import List, Literal
 import streamlit as st
@@ -135,18 +136,7 @@ class BuildPage(FlowcoPage):
                         ):
                             ui_page = st.session_state.ui_page
                             with ui_page.page():
-                                dfg = ui_page.dfg()
-                                dfg = dfg.update(
-                                    nodes=[
-                                        x.update(
-                                            geometry=Geometry(
-                                                x=0, y=0, width=0, height=0
-                                            )
-                                        )
-                                        for x in dfg.nodes
-                                    ]
-                                )
-                                ui_page.update_dfg(dfg)
+                                ui_page.update_dfg(layout_dfg(ui_page.dfg()))
                             st.session_state.force_update = True
                             st_rerun()
                     with cols[7]:

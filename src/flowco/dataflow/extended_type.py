@@ -1111,7 +1111,7 @@ def ext_type_to_summary(ext_type: ExtendedType) -> str:
                 return "str"
             elif t == "bool":
                 return "bool"
-            elif t == "optional":
+            elif t == "Optional":
                 return f"Optional[{rep_to_summary(the_type.wrapped_type)}]"
             elif t == "Dict":
                 return f"Dict[str, {rep_to_summary(the_type.value_type)}]"

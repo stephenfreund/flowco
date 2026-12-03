@@ -4,6 +4,7 @@ from streamlit import runtime
 from streamlit.runtime import caching
 
 import base64
+from urllib.parse import urlsplit
 from typing import List, Tuple
 
 from flowco.dataflow.dfg import DataFlowGraph, Edge, Node, Geometry, NodeKind
@@ -379,8 +380,14 @@ def serve_image(image_url, image_id):
     )
     # print(f"{image_id} -> {url}")
     caching.save_media_data(image, mimetype, image_id)
-    host = st.context.url.split("/")[2]
-    return f"https://{host}{url}"
+    return _absolute_url(st.context.url, url)
+
+
+def _absolute_url(page_url: str, path: str) -> str:
+    """`path` on the server that served `page_url`, keeping its scheme
+    (http when running locally, https on the server)."""
+    parts = urlsplit(page_url)
+    return f"{parts.scheme or 'https'}://{parts.netloc}{path}"
 
 
 # def serve_images():

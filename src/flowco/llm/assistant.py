@@ -29,7 +29,9 @@ from openai.types.chat import (
 )
 
 
-from openai.types.completion_usage import CompletionUsage
+from openai.types.completion_usage import CompletionUsage, PromptTokensDetails
+from openai.types.chat.chat_completion_message_function_tool_call import Function
+from openai.types.responses import Response
 from openai.types.chat.chat_completion import Choice
 from openai.types.chat.chat_completion_chunk import (
     ChoiceDeltaToolCall,
@@ -199,7 +201,7 @@ class AssistantLogger:
 
 proxy_host = "127.0.0.1"  # local only: the proxy holds the Anthropic key
 proxy_url = f"http://{proxy_host}"
-proxy_port = 4001
+default_proxy_port = 4001
 proxy_startup_timeout = 90  # seconds
 
 
@@ -207,6 +209,12 @@ def _port_open(host: str, port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.5)
         return s.connect_ex((host, port)) == 0
+
+
+def _free_port(host: str) -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return s.getsockname()[1]
 
 
 class Assistant:
@@ -245,7 +253,7 @@ class Assistant:
             # Clients authenticate to the proxy with its master key; the
             # user's Anthropic key travels in each request body (see _args).
             self.client = openai.Client(
-                base_url=f"{proxy_url}:{proxy_port}",
+                base_url=f"{proxy_url}:{Assistant.proxy_port}",
                 api_key=Assistant.proxy_master_key,
             )
         else:
@@ -261,6 +269,7 @@ class Assistant:
 
     proxy_lock = threading.Lock()
     proxy_process: subprocess.Popen | None = None
+    proxy_port: int = default_proxy_port
     # litellm requires a master key; a fresh random one per Flowco process.
     proxy_master_key: str = "sk-flowco-" + secrets.token_hex(24)
 
@@ -269,15 +278,16 @@ class Assistant:
             if Assistant.proxy_process and Assistant.proxy_process.poll() is None:
                 self.logger.log("Proxy model already running")
                 return
-            if _port_open(proxy_host, proxy_port):
-                self.logger.warn(
-                    f"Port {proxy_port} is already in use; assuming it is a Flowco proxy from this process."
-                )
-                return
-            self.logger.log("Starting proxy model")
-            Assistant.proxy_process = self._launch_proxy()
+            # Each Flowco process runs its own proxy (it only accepts this
+            # process's master key), so never reuse one found on the port.
+            port = default_proxy_port
+            if _port_open(proxy_host, port):
+                port = _free_port(proxy_host)
+            self.logger.log(f"Starting proxy model on port {port}")
+            Assistant.proxy_process = self._launch_proxy(port)
+            Assistant.proxy_port = port
 
-    def _launch_proxy(self) -> subprocess.Popen:
+    def _launch_proxy(self, port: int) -> subprocess.Popen:
         config_file = os.path.dirname(__file__) + "/litellm-config.yaml"
         env = os.environ.copy()
         # The proxy is shared by all users of this process, so it must not
@@ -294,7 +304,7 @@ class Assistant:
                 "--host",
                 proxy_host,
                 "--port",
-                str(proxy_port),
+                str(port),
                 "--config",
                 config_file,
             ],
@@ -302,7 +312,7 @@ class Assistant:
         )
         # Wait until the proxy accepts connections.
         deadline = time.monotonic() + proxy_startup_timeout
-        while not _port_open(proxy_host, proxy_port):
+        while not _port_open(proxy_host, port):
             if p.poll() is not None:
                 raise AssistantError(
                     f"The LLM proxy for {self.model.name} failed to start (exit code {p.returncode})."
@@ -547,7 +557,189 @@ class Assistant:
             args["extra_body"] = {"api_key": self.api_key}
         return args
 
+    # ---- OpenAI Responses API ----
+    #
+    # Current OpenAI reasoning models reject function tools combined with
+    # reasoning on /v1/chat/completions, so requests that offer tools go to
+    # /v1/responses instead.  self.messages stays in chat-completions form;
+    # it is translated for each request.
+
+    def _use_responses_api(self) -> bool:
+        return not self.model.use_proxy and len(self.functions) > 0
+
+    def _responses_tools(self) -> List[Dict[str, Any]]:
+        tools = []
+        for tool in self.functions.values():
+            f = tool.function_schema["function"]
+            t: Dict[str, Any] = {
+                "type": "function",
+                "name": f["name"],
+                "parameters": f.get("parameters", {}),
+            }
+            if f.get("description"):
+                t["description"] = f["description"]
+            if "strict" in f:
+                t["strict"] = f["strict"]
+            tools.append(t)
+        return tools
+
+    @staticmethod
+    def _responses_content(content: Any) -> str | List[Dict[str, Any]]:
+        if isinstance(content, str):
+            return content
+        parts = []
+        for part in content or []:
+            kind = part["type"]
+            if kind == "text":
+                parts.append({"type": "input_text", "text": part["text"]})
+            elif kind == "image_url":
+                parts.append(
+                    {
+                        "type": "input_image",
+                        "image_url": part["image_url"]["url"],
+                        "detail": part["image_url"].get("detail") or "auto",
+                    }
+                )
+            else:
+                raise AssistantError(f"Unsupported message content for this model: {kind}")
+        return parts
+
+    def _responses_input(self) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        for m in self.messages:
+            role = m["role"]
+            if role == "tool":
+                content = m["content"]
+                if not isinstance(content, str):
+                    content = "".join(p.get("text", "") for p in content)
+                items.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": m["tool_call_id"],
+                        "output": content,
+                    }
+                )
+            elif role == "assistant":
+                content = m.get("content")
+                if isinstance(content, list):
+                    content = "".join(p.get("text", "") for p in content)
+                if content:
+                    items.append({"role": "assistant", "content": content})
+                for tool_call in m.get("tool_calls") or []:
+                    items.append(
+                        {
+                            "type": "function_call",
+                            "call_id": tool_call["id"],
+                            "name": tool_call["function"]["name"],
+                            "arguments": tool_call["function"]["arguments"],
+                        }
+                    )
+            else:
+                items.append(
+                    {"role": role, "content": self._responses_content(m["content"])}
+                )
+        return items
+
+    def _responses_args(self) -> Dict[str, Any]:
+        args: Dict[str, Any] = {
+            "model": self.model.name,
+            "input": self._responses_input(),
+            "tools": self._responses_tools(),
+            "store": False,
+        }
+        if self.model.supports_temperature and self.temperature is not None:
+            args["temperature"] = self.temperature
+        effort = self.model.effort_for(self.reasoning_effort)
+        if effort is not None:
+            args["reasoning"] = {"effort": effort}
+        if self.max_tokens is not None:
+            args["max_output_tokens"] = self.max_tokens
+        return args
+
+    def _responses_finish(self, response: Response | None) -> List[ChatCompletionMessageToolCall]:
+        """Charge for, check, and record a finished response; return its tool calls."""
+        if response is None:
+            raise AssistantError("The LLM response ended unexpectedly.  Try again.")
+        usage = response.usage
+        if usage is not None:
+            cached = (
+                usage.input_tokens_details.cached_tokens
+                if usage.input_tokens_details
+                else 0
+            )
+            self.compute_and_log_cost(
+                CompletionUsage(
+                    prompt_tokens=usage.input_tokens,
+                    completion_tokens=usage.output_tokens,
+                    total_tokens=usage.total_tokens,
+                    prompt_tokens_details=PromptTokensDetails(cached_tokens=cached),
+                )
+            )
+        if response.status == "incomplete":
+            reason = response.incomplete_details.reason if response.incomplete_details else None
+            self._check_finish_reason(
+                "length" if reason == "max_output_tokens" else reason, []
+            )
+        elif response.status == "failed":
+            message = response.error.message if response.error else "unknown error"
+            raise AssistantError(f"The LLM request failed: {message}")
+
+        tool_calls = [
+            ChatCompletionMessageToolCall(
+                id=item.call_id,
+                type="function",
+                function=Function(name=item.name, arguments=item.arguments),
+            )
+            for item in response.output
+            if item.type == "function_call"
+        ]
+        self._add_completion(
+            ChatCompletionMessage(
+                role="assistant",
+                content=response.output_text or None,
+                tool_calls=tool_calls,
+            )
+        )
+        return tool_calls
+
+    def _responses_loop(self, stream: bool) -> Iterator[str]:
+        """Run tool-using turns until the model stops calling tools, yielding text."""
+        with self.logger:
+            try:
+                while True:
+                    if stream:
+                        response = None
+                        for event in self.client.responses.create(
+                            **self._responses_args(), stream=True
+                        ):
+                            if event.type == "response.output_text.delta":
+                                yield event.delta
+                            elif event.type in (
+                                "response.completed",
+                                "response.incomplete",
+                                "response.failed",
+                            ):
+                                response = event.response
+                        tool_calls = self._responses_finish(response)
+                    else:
+                        response = self.client.responses.create(**self._responses_args())
+                        tool_calls = self._responses_finish(response)
+                        if response.output_text:
+                            yield response.output_text
+                    if not tool_calls:
+                        return
+                    for tool_call in tool_calls:
+                        yield self.make_call(tool_call)
+            except openai.OpenAIError as e:
+                self.logger.error(str(e))
+                for i, m in enumerate(self.messages):
+                    self.logger.error(f"Message {i}:")
+                    self.logger.error(json.dumps(m, indent=2))
+                raise AssistantError.from_openai_error(e)
+
     def completion(self, prediction: str | None = None) -> str:
+        if self._use_responses_api():
+            return "".join(self._responses_loop(stream=False))
         with self.logger:
             try:
                 full_completion_text = ""
@@ -588,6 +780,9 @@ class Assistant:
                 raise AssistantError.from_openai_error(e)
 
     def stream(self, prediction: str | None = None) -> Iterator[str]:
+        if self._use_responses_api():
+            yield from self._responses_loop(stream=True)
+            return
         with self.logger:
             try:
                 while True:
