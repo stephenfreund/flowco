@@ -39,7 +39,7 @@ dependencies = [
   "nbformat",
   "pydantic",
   "streamlit_code_editor",
-  "flowco-streamlit-flow",
+  "flowco-streamlit-flow>=0.0.2",  # streamlit_flow(force_update=...)
     
   # for the generated code...
   "pandas",
