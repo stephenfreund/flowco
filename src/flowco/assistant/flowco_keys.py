@@ -146,6 +146,12 @@ def get_api_key(api_key_name: str) -> str:
     return key
 
 
+def has_api_key(api_key_name: str) -> bool:
+    """Whether this user has a usable key (in the session's key store, not just
+    the server environment)."""
+    return bool(session.get("keys", FlowcoKeys).get_api_key(api_key_name))
+
+
 def set_api_key(key_name: str, key_value: str):
     session.get("keys", FlowcoKeys).set_api_key(key_name, key_value)
 

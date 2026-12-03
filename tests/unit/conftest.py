@@ -33,9 +33,13 @@ def no_proxy(monkeypatch):
 
     launched = []
 
-    def fake_launch(self, api_key):
-        launched.append(api_key)
-        return None
+    class RunningProxy:
+        def poll(self):
+            return None  # still running
+
+    def fake_launch(self):
+        launched.append(self.model.name)
+        return RunningProxy()
 
     monkeypatch.setattr(Assistant, "_launch_proxy", fake_launch)
     monkeypatch.setattr(Assistant, "proxy_process", None)

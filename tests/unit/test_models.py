@@ -94,6 +94,13 @@ def test_supported_models_hides_anthropic_without_key():
     assert not any(n in names for n in PROXIED)
 
 
+def test_supported_models_uses_given_key_lookup():
+    # The UI passes the user's key store; the environment isn't consulted.
+    names = supported_models(lambda name: name == "ANTHROPIC_API_KEY")
+    assert set(PROXIED) <= set(names)
+    assert not set(PROXIED) & set(supported_models(lambda name: False))
+
+
 def test_supported_models_shows_anthropic_with_key(anthropic_key):
     names = supported_models()
     assert set(PROXIED) <= set(names)
@@ -132,4 +139,6 @@ def test_litellm_proxy_config_matches_models():
     for entry in cfg["model_list"]:
         target = entry["litellm_params"]["model"]
         assert target == f"anthropic/{entry['model_name']}"
-        assert entry["litellm_params"]["api_key"] == "os.environ/ANTHROPIC_API_KEY"
+        # No server-wide key: each request brings its user's key, and only that.
+        assert "api_key" not in entry["litellm_params"]
+        assert entry["litellm_params"]["configurable_clientside_auth_params"] == ["api_key"]

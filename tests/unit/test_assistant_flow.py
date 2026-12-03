@@ -242,7 +242,26 @@ def test_proxy_models_go_through_local_proxy(fake_openai, rec_logger, no_proxy, 
     assert kwargs["base_url"] == "http://127.0.0.1:4001"
     # The client authenticates to the proxy, never sends the Anthropic key itself.
     assert kwargs["api_key"] == Assistant.proxy_master_key
-    assert no_proxy == ["sk-ant-test"]
+    assert no_proxy == [proxied[0]]
+
+
+def test_proxy_requests_carry_the_users_key(fake_openai, rec_logger, no_proxy, anthropic_key):
+    # The proxy is shared by all users of a server; each request must carry
+    # its own user's Anthropic key.
+    fake_openai.queue(fakes.completion("a"), fakes.completion("b"))
+    for key in ["sk-ant-alice", "sk-ant-bob"]:
+        a = Assistant("claude-haiku-5-5", api_key=key, logger=rec_logger)
+        a.add_text("user", "hi")
+        a.completion()
+    sent = [kwargs["extra_body"]["api_key"] for _, kwargs in fake_openai.calls]
+    assert sent == ["sk-ant-alice", "sk-ant-bob"]
+    assert no_proxy == ["claude-haiku-5-5"]  # launched once, shared
+
+
+def test_openai_requests_do_not_put_key_in_body(fake_openai, rec_logger):
+    fake_openai.queue(fakes.completion("x"))
+    make(rec_logger).completion()
+    assert "extra_body" not in last_call(fake_openai)[1]
 
 
 def test_proxy_launched_with_same_interpreter(monkeypatch, rec_logger, anthropic_key):
@@ -262,12 +281,13 @@ def test_proxy_launched_with_same_interpreter(monkeypatch, rec_logger, anthropic
     monkeypatch.setattr("flowco.llm.assistant._port_open", lambda h, p: True)
     a = Assistant.__new__(Assistant)
     a.model = models.get_model("claude-haiku-5-5")
-    a._launch_proxy("sk-ant-test")
+    a._launch_proxy()
     assert launched["args"][:3] == [sys.executable, "-m", "litellm.proxy.proxy_cli"]
     assert launched["args"][launched["args"].index("--config") + 1].endswith("litellm-config.yaml")
     args = launched["args"]
     assert args[args.index("--host") + 1] == "127.0.0.1"
-    assert launched["env"]["ANTHROPIC_API_KEY"] == "sk-ant-test"
+    # No server-wide Anthropic key for the shared proxy to fall back on.
+    assert "ANTHROPIC_API_KEY" not in launched["env"]
     assert launched["env"]["LITELLM_MASTER_KEY"] == Assistant.proxy_master_key
     assert Assistant.proxy_master_key.startswith("sk-flowco-")
 
@@ -289,4 +309,4 @@ def test_proxy_that_dies_raises_clear_error(monkeypatch, anthropic_key):
     a = Assistant.__new__(Assistant)
     a.model = models.get_model("claude-haiku-5-5")
     with pytest.raises(AssistantError, match="failed to start"):
-        a._launch_proxy("k")
+        a._launch_proxy()

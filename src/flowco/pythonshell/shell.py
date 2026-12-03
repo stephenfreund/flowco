@@ -64,6 +64,46 @@ class EvalResult(BaseModel):
             return None
 
 
+# Run once in each kernel.  Records every matplotlib Figure created while a
+# cell runs, so figures built outside pyplot can still be displayed.
+_FIGURE_TRACKING_CODE = textwrap.dedent(
+    """\
+    import matplotlib.figure as _flowco_mfig
+    import matplotlib._pylab_helpers as _flowco_pylab_helpers
+    from IPython.display import display as _flowco_display
+
+    _flowco_new_figures = []
+    _flowco_orig_figure_init = _flowco_mfig.Figure.__init__
+
+    def _flowco_figure_init(self, *args, **kwargs):
+        _flowco_orig_figure_init(self, *args, **kwargs)
+        _flowco_new_figures.append(self)
+
+    _flowco_mfig.Figure.__init__ = _flowco_figure_init
+
+    # Mark figures pyplot registers: the inline backend shows (and then
+    # closes) those itself, so they must not be shown again.
+    _flowco_Gcf = _flowco_pylab_helpers.Gcf
+    _flowco_orig_set_active = _flowco_Gcf.set_active.__func__
+
+    def _flowco_set_active(cls, manager):
+        manager.canvas.figure._flowco_pyplot = True
+        return _flowco_orig_set_active(cls, manager)
+
+    _flowco_Gcf.set_active = classmethod(_flowco_set_active)
+
+    def _flowco_track_figures():
+        _flowco_new_figures.clear()
+
+    def _flowco_show_unmanaged_figures():
+        for fig in _flowco_new_figures:
+            if not getattr(fig, "_flowco_pyplot", False) and fig.axes:
+                _flowco_display(fig)
+        _flowco_new_figures.clear()
+    """
+)
+
+
 class PythonShell:
     def __init__(self):
         self.sandbox = Sandbox()
@@ -123,6 +163,7 @@ class PythonShell:
         """
         )
         self._run_cell(import_code)
+        self._run_cell(_FIGURE_TRACKING_CODE)
 
         imported_functions = [encode, decode, convert_np_float64]
         for function in imported_functions:
@@ -136,14 +177,23 @@ class PythonShell:
         self.sandbox.restore()
 
     def run(self, code: str) -> EvalResult:
-        execution_result = self._run_cell(code)
+        # Track figures created by this code, then show any that pyplot doesn't
+        # manage (e.g. `plt.Figure()` or `matplotlib.figure.Figure()`), which the
+        # inline backend would otherwise silently drop.  Tracking is reset on its
+        # own line so the cell's last expression still produces execute_result.
+        execution_result = self._run_cell("_flowco_track_figures()\n" + code)
+        unmanaged = self._run_cell("_flowco_show_unmanaged_figures()")
         stdout = ""
         outputs = []
         images = []
 
-        # print(execution_result.get("outputs", []))
+        all_msgs = list(execution_result.get("outputs", [])) + [
+            m
+            for m in unmanaged.get("outputs", [])
+            if m.get("output_type") == "display_data"
+        ]
 
-        for msg in execution_result.get("outputs", []):
+        for msg in all_msgs:
             msg_type = msg.get("output_type", "")
 
             if msg_type == "error":

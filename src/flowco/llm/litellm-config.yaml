@@ -1,18 +1,23 @@
 model_list:
   # model_name must match the keys in models.py (and litellm's model_cost table,
   # which trim.py uses to look up context-window sizes).
+  #
+  # The proxy is shared by every user of a Flowco server, so it holds no
+  # Anthropic key: each request carries its user's key in the body
+  # (`api_key`), which configurable_clientside_auth_params allows.  Nothing
+  # else (e.g. api_base) may be set by the client.
   - model_name: claude-opus-5-5
     litellm_params:
       model: anthropic/claude-opus-5-5
-      api_key: "os.environ/ANTHROPIC_API_KEY"
+      configurable_clientside_auth_params: ["api_key"]
   - model_name: claude-sonnet-5-5
     litellm_params:
       model: anthropic/claude-sonnet-5-5
-      api_key: "os.environ/ANTHROPIC_API_KEY"
+      configurable_clientside_auth_params: ["api_key"]
   - model_name: claude-haiku-5-5
     litellm_params:
       model: anthropic/claude-haiku-5-5
-      api_key: "os.environ/ANTHROPIC_API_KEY"
+      configurable_clientside_auth_params: ["api_key"]
 
 litellm_settings: # module level litellm settings - https://github.com/BerriAI/litellm/blob/main/litellm/__init__.py
   modify_params: True
